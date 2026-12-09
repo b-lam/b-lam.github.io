@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MOD to MP4</title>
+<!--
+  Optional. With coi-serviceworker.js and the core-mt/ folder deployed, the page
+  reloads itself once on first visit to become cross-origin isolated, and can then
+  offer the faster multi-threaded engine. Delete this line (and core-mt/) to use
+  the single-threaded engine only.
+-->
+<script src="coi-serviceworker.js"></script>
+<style>
+  :root { color-scheme: light dark; --accent: #2563eb; --ok: #15803d; --bad: #b91c1c; --line: #8884; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 44rem; margin: 0 auto; padding: 1.25rem 1rem 3rem; }
+  h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
+  .lead { margin: 0 0 1.25rem; opacity: .8; }
+  .drop { display: block; border: 2px dashed var(--line); border-radius: 12px; padding: 1.75rem 1rem;
+          text-align: center; cursor: pointer; }
+  .drop.over { border-color: var(--accent); background: #2563eb14; }
+  .drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  .drop strong { color: var(--accent); }
+  .opts { display: grid; grid-template-columns: auto 1fr; gap: .5rem .75rem; align-items: center;
+          margin: 1.25rem 0; padding: 0; border: 0; }
+  .opts label.full { grid-column: 1 / -1; }
+  select, button { font: inherit; }
+  select { padding: .35rem .5rem; max-width: 100%; }
+  .actions { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+  button { padding: .55rem 1.1rem; border-radius: 8px; border: 1px solid var(--line); background: transparent; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .muted { opacity: .7; font-size: .9rem; }
+  #engine { margin: .75rem 0 0; }
+  ul { list-style: none; padding: 0; margin: 1.25rem 0 0; }
+  li { border: 1px solid var(--line); border-radius: 10px; padding: .75rem .9rem; margin-bottom: .75rem; }
+  .name { font-weight: 600; word-break: break-all; }
+  .status { font-size: .9rem; margin: .2rem 0 .4rem; }
+  .status.ok { color: var(--ok); }
+  .status.bad { color: var(--bad); }
+  progress { width: 100%; height: .6rem; }
+  .row-actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .5rem; }
+  .row-actions a { display: inline-block; padding: .55rem 1.1rem; border-radius: 8px; background: var(--ok);
+                   color: #fff; text-decoration: none; }
+  pre { white-space: pre-wrap; word-break: break-all; font-size: .75rem; max-height: 14rem; overflow: auto;
+        background: #8881; padding: .5rem; border-radius: 6px; margin: .5rem 0 0; }
+  footer { margin-top: 2rem; font-size: .8rem; opacity: .6; }
+</style>
+</head>
+<body>
+<main>
+  <h1>MOD to MP4</h1>
+  <p class="lead">Turns camcorder .MOD files into MP4 videos that play on a phone.
+    The conversion runs on this device. Your files are never uploaded.</p>
+
+  <label class="drop" id="drop">
+    <input type="file" id="picker" multiple>
+    <strong>Choose .MOD files</strong> <span class="muted">or drop them here</span>
+  </label>
+
+  <fieldset class="opts" id="opts">
+    <label for="deint">Deinterlace</label>
+    <select id="deint">
+      <option value="yadif0" selected>On, 30 fps (recommended)</option>
+      <option value="yadif1">On, 60 fps (smoother, slower)</option>
+      <option value="none">Off</option>
+    </select>
+    <label for="crf">Quality</label>
+    <select id="crf">
+      <option value="20">High (bigger file)</option>
+      <option value="23" selected>Standard</option>
+      <option value="27">Smaller file</option>
+    </select>
+    <label class="full"><input type="checkbox" id="hd"> Upscale to 720p (slower, bigger file, no extra detail)</label>
+    <label class="full" id="mtRow" hidden><input type="checkbox" id="mt"> Use faster multi-threaded engine</label>
+  </fieldset>
+
+  <div class="actions">
+    <button class="primary" id="start" disabled>Convert</button>
+    <button id="stop" hidden>Stop</button>
+  </div>
+  <p id="engine" class="muted"></p>
+  <ul id="list"></ul>
+
+  <footer>Build <span id="build"></span> · Keep this tab open and in front while converting.<br>
+    Powered by <a href="https://github.com/ffmpegwasm/ffmpeg.wasm">ffmpeg.wasm</a> (FFmpeg, x264; GPL).</footer>
+</main>
+
+<script type="module">
+import { FFmpeg } from './ffmpeg';
+
+const BUILD = '2026-12-08.3';
+const LOG_TAIL = 12;
+const base = new URL('.', location.href);
+const $ = (id) => document.getElementById(id);
+
+const ui = {
+  drop: $('drop'), picker: $('picker'), start: $('start'), stop: $('stop'), engine: $('engine'),
+  list: $('list'), deint: $('deint'), crf: $('crf'), hd: $('hd'), mt: $('mt'), mtRow: $('mtRow'),
+};
+$('build').textContent = BUILD;
+
+// ---------- engine ----------
+
+let ffmpeg = null;        // loaded FFmpeg instance, or null
+let engineKind = null;    // 'st' | 'mt'
+let loadingPromise = null;
+let mtAvailable = false;
+let mtDisabled = false;
+
+const onLog = ({ message }) => {
+  logTail.push(message);
+  if (logTail.length > 200) logTail.splice(0, logTail.length - 200);
+  const d = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(message);
+  if (d && !duration) duration = (+d[1]) * 3600 + (+d[2]) * 60 + (+d[3]);
+  const t = /time=\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(message);
+  if (t && duration && currentJob) setProgress(currentJob, ((+t[1]) * 3600 + (+t[2]) * 60 + (+t[3])) / duration);
+};
+
+async function fileExists(path) {
+  try {
+    const r = await fetch(new URL(path, base), { method: 'HEAD', cache: 'no-store' });
+    return r.ok;
+  } catch { return false; }
+}
+
+async function detectEngines() {
+  if (location.protocol === 'file:') {
+    ui.engine.textContent = 'This page must be opened from a web server (for example GitHub Pages), not as a local file.';
+    return;
+  }
+  if (typeof WebAssembly !== 'object') {
+    ui.engine.textContent = 'This browser does not support WebAssembly, so it cannot convert videos.';
+    return;
+  }
+  mtAvailable = self.crossOriginIsolated && await fileExists('core-mt/ffmpeg-core.js');
+  ui.mtRow.hidden = !mtAvailable;
+  ui.mt.checked = localStorage.getItem('mod2mp4.mt') !== 'off';
+  ui.engine.textContent = 'Converter loads when you add files (about 32 MB, cached after the first time).';
+}
+
+function wantedKind() { return mtAvailable && ui.mt.checked ? 'mt' : 'st'; }
+
+// The multi-threaded engine can fail on devices with tight memory limits (it reserves
+// shared memory and starts 32 worker threads). Switch to single-threaded for this visit.
+function disableMT(reason) {
+  mtDisabled = true;
+  ui.mt.checked = false;
+  ui.mt.disabled = true;
+  ui.mtRow.title = reason;
+}
+
+function dropEngine() {
+  if (ffmpeg) { try { ffmpeg.terminate(); } catch {} }
+  ffmpeg = null; engineKind = null;
+}
+
+async function loadEngine() {
+  const kind = wantedKind();
+  if (ffmpeg && engineKind === kind) return ffmpeg;
+  if (loadingPromise) return loadingPromise;
+  dropEngine();
+  loadingPromise = (async () => {
+    try {
+      return await loadKind(kind);
+    } catch (e) {
+      if (kind !== 'mt') {
+        ui.engine.textContent = `Converter failed to load: ${errText(e)}`;
+        throw e;
+      }
+      disableMT(`Multi-threaded engine failed to load: ${errText(e)}`);
+      return await loadKind('st');
+    }
+  })();
+  try { return await loadingPromise; } finally { loadingPromise = null; }
+}
+
+async function loadKind(kind) {
+  const label = kind === 'mt' ? 'multi-threaded' : 'single-threaded';
+  const dir = kind === 'mt' ? 'core-mt/' : 'core/';
+  const f = new FFmpeg();
+  f.on('log', onLog);
+  ui.engine.textContent = `Loading converter (${label})…`;
+  const cfg = {
+    coreURL: new URL(dir + 'ffmpeg-core.js', base).href,
+    wasmURL: new URL(dir + 'ffmpeg-core.wasm', base).href,
+  };
+  if (kind === 'mt') cfg.workerURL = new URL(dir + 'ffmpeg-core.worker.js', base).href;
+  try {
+    await f.load(cfg);
+  } catch (e) {
+    try { f.terminate(); } catch {}
+    throw e;
+  }
+  ffmpeg = f; engineKind = kind;
+  ui.engine.textContent = `Converter ready (${label}).`;
+  return f;
+}
+
+// FFmpeg ran and reported an error (bad input etc.), as opposed to the engine crashing.
+class ExitError extends Error {}
+
+// ---------- jobs ----------
+
+const jobs = [];
+let running = false;
+let stopRequested = false;
+let currentJob = null;
+let logTail = [];
+let duration = 0;
+
+function fmtBytes(n) {
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + ' GB';
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + ' MB';
+  return Math.max(1, Math.round(n / 1e3)) + ' KB';
+}
+function fmtTime(s) {
+  s = Math.max(0, Math.round(s));
+  const m = Math.floor(s / 60), r = s % 60;
+  return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+                 : `${m}:${String(r).padStart(2, '0')}`;
+}
+function errText(e) {
+  if (!e) return 'Unknown error';
+  if (typeof e === 'string') return e;
+  return e.message || String(e);
+}
+function outName(name) { return name.replace(/\.[^./\\]+$/, '') + '.mp4'; }
+
+function addFiles(fileList) {
+  for (const file of fileList) {
+    const li = document.createElement('li');
+    li.innerHTML = '<div class="name"></div><div class="status"></div><progress max="1" value="0" hidden></progress>' +
+                   '<div class="row-actions"></div><pre hidden></pre>';
+    const job = {
+      file, li, state: 'queued',
+      status: li.querySelector('.status'), bar: li.querySelector('progress'),
+      actions: li.querySelector('.row-actions'), pre: li.querySelector('pre'),
+    };
+    li.querySelector('.name').textContent = `${file.name} · ${fmtBytes(file.size)}`;
+    job.removeBtn = document.createElement('button');
+    job.removeBtn.textContent = 'Remove';
+    job.removeBtn.onclick = () => removeJob(job);
+    job.actions.append(job.removeBtn);
+    ui.list.append(li);
+    jobs.push(job);
+    if (/\.(moi|thm|pgi|mpl|bnp|inf|xml)$/i.test(file.name)) {
+      job.state = 'skipped';
+      setStatus(job, 'Skipped: this is a camcorder index file, not a video. Pick the .MOD file instead.', 'bad');
+    } else {
+      setStatus(job, 'Waiting');
+    }
+  }
+  refreshButtons();
+  if (jobs.some((j) => j.state === 'queued')) loadEngine().catch(() => {});
+}
+
+function removeJob(job) {
+  if (job.state === 'running') return;
+  if (job.url) URL.revokeObjectURL(job.url);
+  job.li.remove();
+  jobs.splice(jobs.indexOf(job), 1);
+  refreshButtons();
+}
+
+function setStatus(job, text, cls = '') {
+  job.status.textContent = text;
+  job.status.className = 'status ' + cls;
+}
+
+function setProgress(job, p) {
+  p = Math.min(1, Math.max(0, p));
+  job.bar.hidden = false;
+  job.bar.value = p;
+  const elapsed = (performance.now() - job.t0) / 1000;
+  let text = `Converting… ${Math.floor(p * 100)}% · ${fmtTime(elapsed)} elapsed`;
+  if (p > 0.02) text += ` · about ${fmtTime(elapsed * (1 - p) / p)} left`;
+  setStatus(job, text);
+}
+
+function refreshButtons() {
+  ui.start.disabled = running || !jobs.some((j) => j.state === 'queued');
+  ui.stop.hidden = !running;
+  ui.mt.disabled = running || mtDisabled;
+  for (const j of jobs) j.removeBtn.hidden = j.state === 'running';
+}
+
+function buildArgs(inPath, out) {
+  const vf = [];
+  if (ui.deint.value === 'yadif0') vf.push('yadif=0');
+  if (ui.deint.value === 'yadif1') vf.push('yadif=1');
+  // Square pixels: 16:9 clips become 852x480 (or 1280x720), 4:3 clips 640x480 (or 960x720).
+  if (ui.hd.checked) vf.push('scale=trunc(720*dar/2)*2:720:flags=lanczos', 'setsar=1');
+  else vf.push('scale=trunc(iw*sar/2)*2:ih', 'setsar=1');
+  const args = ['-hide_banner', '-nostdin'];
+  if (engineKind === 'mt') args.push('-threads', '2'); // decoder threads (pthread pool is fixed at 32)
+  args.push('-i', inPath, '-map', '0:v:0', '-map', '0:a:0?', '-vf', vf.join(','));
+  if (engineKind === 'mt') args.push('-filter_threads', '2');
+  args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', ui.crf.value, '-pix_fmt', 'yuv420p');
+  if (engineKind === 'mt') args.push('-threads:v', '4');
+  args.push('-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', out);
+  return args;
+}
+
+async function convert(job) {
+  const f = await loadEngine();
+  const inDir = '/in';
+  const out = 'out.mp4';
+  logTail = []; duration = 0; currentJob = job;
+  job.t0 = performance.now();
+  setStatus(job, 'Starting…');
+  job.bar.hidden = false; job.bar.removeAttribute('value');
+
+  try { await f.createDir(inDir); } catch { /* already exists */ }
+  // WORKERFS reads the File in place, so the clip is never copied into memory.
+  // Naming it in.mpg makes FFmpeg probe it as MPEG program stream.
+  await f.mount('WORKERFS', { blobs: [{ name: 'in.mpg', data: job.file }] }, inDir);
+  try {
+    const code = await f.exec(buildArgs(inDir + '/in.mpg', out));
+    if (code !== 0) throw new ExitError(`FFmpeg stopped with exit code ${code}`);
+    const data = await f.readFile(out);
+    if (!data || !data.length) throw new Error('FFmpeg produced an empty file');
+    return new Blob([data], { type: 'video/mp4' });
+  } finally {
+    try { await f.deleteFile(out); } catch {}
+    try { await f.unmount(inDir); } catch {}
+  }
+}
+
+function showResult(job, blob) {
+  const name = outName(job.file.name);
+  const url = job.url = URL.createObjectURL(blob);
+  const secs = (performance.now() - job.t0) / 1000;
+  job.bar.hidden = true;
+  setStatus(job, `Done in ${fmtTime(secs)} · ${fmtBytes(blob.size)}`, 'ok');
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.textContent = 'Download';
+  job.actions.insertBefore(a, job.removeBtn);
+  const file = new File([blob], name, { type: 'video/mp4' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    const b = document.createElement('button');
+    b.textContent = 'Save to phone';
+    b.onclick = () => navigator.share({ files: [file], title: name }).catch((e) => {
+      if (e.name !== 'AbortError') setStatus(job, `Sharing failed: ${errText(e)}. Use Download instead.`, 'bad');
+    });
+    job.actions.insertBefore(b, job.removeBtn);
+  }
+}
+
+function showError(job, e) {
+  const msg = errText(e);
+  let hint = '';
+  const all = msg + '\n' + logTail.join('\n');
+  if (/Invalid data found|could not find codec parameters|does not contain any stream/i.test(all)) {
+    hint = ' This does not look like a camcorder video, or the file is damaged or incomplete.';
+  } else if (/memory|OOM|Cannot enlarge|allocation/i.test(all)) {
+    hint = ' The device ran out of memory. Turn off 720p, or convert this clip on a computer.';
+  }
+  job.bar.hidden = true;
+  setStatus(job, `Failed: ${msg}.${hint}`, 'bad');
+  job.pre.hidden = false;
+  job.pre.textContent = logTail.filter((l) => l !== 'Aborted()').slice(-LOG_TAIL).join('\n') || '(no FFmpeg output)';
+}
+
+// Phones dim the screen and throttle background tabs, which stalls conversion.
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && !wakeLock && 'wakeLock' in navigator) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } else if (!on && wakeLock) {
+      await wakeLock.release();
+    }
+  } catch { /* not allowed right now */ }
+}
+document.addEventListener('visibilitychange', () => {
+  if (running && document.visibilityState === 'visible') keepAwake(true);
+});
+window.addEventListener('beforeunload', (e) => { if (running) { e.preventDefault(); e.returnValue = ''; } });
+
+async function runQueue() {
+  if (running) return;
+  running = true; stopRequested = false;
+  refreshButtons();
+  keepAwake(true);
+  try {
+    let job;
+    while (!stopRequested && (job = jobs.find((j) => j.state === 'queued'))) {
+      job.state = 'running';
+      refreshButtons();
+      try {
+        let blob;
+        try {
+          blob = await convert(job);
+        } catch (e) {
+          if (stopRequested || engineKind !== 'mt' || e instanceof ExitError) throw e;
+          // The multi-threaded engine crashed: retry this clip single-threaded.
+          dropEngine();
+          disableMT(`Multi-threaded engine crashed: ${errText(e)}`);
+          blob = await convert(job);
+        }
+        job.state = 'done';
+        showResult(job, blob);
+        refreshButtons();
+      } catch (e) {
+        if (stopRequested) {
+          job.state = 'queued';
+          job.bar.hidden = true;
+          setStatus(job, 'Stopped. Press Convert to start again.');
+        } else {
+          job.state = 'failed';
+          showError(job, e);
+        }
+        // An aborted or terminated FFmpeg instance cannot be reused.
+        dropEngine();
+      }
+    }
+  } finally {
+    currentJob = null;
+    running = false;
+    if (stopRequested) ui.engine.textContent = 'Stopped.';
+    keepAwake(false);
+    refreshButtons();
+  }
+}
+
+// ---------- wiring ----------
+
+ui.picker.addEventListener('change', () => { addFiles(ui.picker.files); ui.picker.value = ''; });
+ui.drop.addEventListener('dragover', (e) => { e.preventDefault(); ui.drop.classList.add('over'); });
+ui.drop.addEventListener('dragleave', () => ui.drop.classList.remove('over'));
+ui.drop.addEventListener('drop', (e) => {
+  e.preventDefault(); ui.drop.classList.remove('over');
+  if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files);
+});
+ui.start.addEventListener('click', runQueue);
+ui.stop.addEventListener('click', () => {
+  stopRequested = true;
+  ui.engine.textContent = 'Stopping…';
+  dropEngine(); // rejects the running exec()
+});
+ui.mt.addEventListener('change', () => {
+  localStorage.setItem('mod2mp4.mt', ui.mt.checked ? 'on' : 'off');
+  if (!running) dropEngine();
+});
+
+detectEngines();
+</script>
+</body>
+</html>
