@@ -99,7 +99,7 @@ li a.btn{display:inline-block;text-decoration:none;font-weight:600;padding:10px 
   <ul id="list"></ul>
 </main>
 
-<script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.11.6/dist/ffmpeg.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.10.1/dist/ffmpeg.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const status = (msg, err) => { $('status').textContent = msg; $('status').className = err ? 'err' : ''; };
@@ -131,7 +131,7 @@ async function load(){
   if (!window.FFmpeg) throw new Error('Could not load the converter. Check your connection and reload.');
   ff = FFmpeg.createFFmpeg({
     log: false,
-    corePath: 'https://cdn.jsdelivr.net/npm/@ffmpeg/core-st@0.11.1/dist/ffmpeg-core.js'
+    corePath: 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.10.0/dist/ffmpeg-core.js'
   });
   ff.setLogger(({ message }) => { tail.push(message); if (tail.length > 8) tail.shift(); });
   status('Loading converter (about 25 MB, first time only)...');
