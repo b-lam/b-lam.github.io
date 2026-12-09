@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MOD to MP4, deinterlaced</title>
+<style>
+:root{
+  --paper:#eef2f5; --panel:#ffffff; --ink:#14202b; --muted:#5a6b7a; --line:#c9d3db;
+  --accent:#1f6f8b; --accent-ink:#ffffff; --rec:#d6372b; --ok:#2a7a4b;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --paper:#0e151b; --panel:#17212a; --ink:#e6edf2; --muted:#93a4b3; --line:#2b3a47;
+    --accent:#5bb4d1; --accent-ink:#06222c; --rec:#ff6a5c; --ok:#6fcf97; color-scheme: dark;
+  }
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:20px 16px 48px}
+main{max-width:640px;margin:0 auto}
+h1{font:600 1.7rem/1.15 Georgia,"Times New Roman",serif;margin:8px 0 6px;letter-spacing:-.01em}
+.lede{color:var(--muted);margin:0 0 20px;max-width:56ch}
+
+/* viewfinder drop zone: the one memorable element */
+.finder{position:relative;display:block;aspect-ratio:4/3;max-height:300px;width:100%;background:var(--panel);
+  border:1px solid var(--line);cursor:pointer;display:grid;place-items:center;text-align:center;padding:24px}
+.finder::before,.finder::after,.finder i::before,.finder i::after{content:"";position:absolute;width:26px;height:26px;border:3px solid var(--ink)}
+.finder::before{top:10px;left:10px;border-right:0;border-bottom:0}
+.finder::after{top:10px;right:10px;border-left:0;border-bottom:0}
+.finder i::before{bottom:10px;left:10px;border-right:0;border-top:0}
+.finder i::after{bottom:10px;right:10px;border-left:0;border-top:0}
+.finder.over{outline:3px solid var(--accent)}
+.finder input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
+.finder strong{display:block;font-size:1.1rem}
+.finder span{color:var(--muted);font-size:.92rem}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--rec);margin-right:6px;vertical-align:middle}
+.busy .dot{animation:blink 1s steps(2) infinite}
+@media (prefers-reduced-motion:reduce){.busy .dot{animation:none}}
+@keyframes blink{50%{opacity:.2}}
+
+fieldset{border:1px solid var(--line);background:var(--panel);margin:16px 0;padding:14px 16px}
+legend{padding:0 6px;font-weight:600}
+label{display:block;margin:8px 0}
+label.row{display:flex;gap:10px;align-items:flex-start}
+select{width:100%;padding:10px;font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:6px;margin-top:4px}
+small{color:var(--muted);display:block}
+
+button{font:inherit;font-weight:600;padding:12px 18px;border-radius:8px;border:1px solid var(--accent);cursor:pointer;
+  background:var(--accent);color:var(--accent-ink);min-height:44px}
+button.ghost{background:transparent;color:var(--accent)}
+button:disabled{opacity:.5;cursor:not-allowed}
+button:focus-visible,select:focus-visible,.finder:focus-within{outline:3px solid var(--accent);outline-offset:2px}
+
+#status{margin:14px 0;color:var(--muted);min-height:1.5em}
+#status.err{color:var(--rec)}
+ul{list-style:none;margin:0;padding:0}
+li{background:var(--panel);border:1px solid var(--line);padding:12px 14px;margin:8px 0}
+li .name{font-weight:600;overflow-wrap:anywhere}
+li .meta{color:var(--muted);font-size:.9rem}
+progress{width:100%;height:8px;margin-top:8px;accent-color:var(--accent)}
+li .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+li a.btn{display:inline-block;text-decoration:none;font-weight:600;padding:10px 14px;border-radius:8px;background:var(--ok);color:#fff;min-height:44px;line-height:24px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Camcorder MOD to MP4</h1>
+  <p class="lede">Converts .MOD clips from cameras like the Canon FS300 into deinterlaced MP4s that play on any phone. Everything runs in your browser; your videos are never uploaded.</p>
+
+  <label class="finder" id="finder" for="file">
+    <input id="file" type="file" multiple accept=".mod,.mpg,.mpeg,video/*">
+    <div><strong><span class="dot"></span>Choose .MOD files</strong><span>or drop them here</span></div>
+    <i></i>
+  </label>
+
+  <fieldset>
+    <legend>Settings</legend>
+    <label>Deinterlace
+      <select id="deint">
+        <option value="yadif=0">Standard, 30 fps (smaller files)</option>
+        <option value="yadif=1">Smooth, 60 fps (best for motion)</option>
+        <option value="">Off</option>
+      </select>
+    </label>
+    <label>Quality
+      <select id="crf">
+        <option value="20">High</option>
+        <option value="23" selected>Balanced</option>
+        <option value="27">Small file</option>
+      </select>
+    </label>
+    <label class="row"><input type="checkbox" id="up"><span>Upscale to 720p<small>Looks larger on a phone screen. Files get bigger and conversion slower.</small></span></label>
+  </fieldset>
+
+  <button id="go" disabled>Convert</button>
+  <div id="status" role="status" aria-live="polite">Choose one or more files to begin.</div>
+  <ul id="list"></ul>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.11.6/dist/ffmpeg.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const status = (msg, err) => { $('status').textContent = msg; $('status').className = err ? 'err' : ''; };
+let files = [], ff = null, running = false;
+
+function pick(list){
+  files = [...list];
+  $('list').innerHTML = '';
+  files.forEach((f, i) => {
+    const li = document.createElement('li');
+    li.id = 'f' + i;
+    li.innerHTML = '<div class="name"></div><div class="meta"></div><progress max="1" value="0" hidden></progress><div class="acts"></div>';
+    li.querySelector('.name').textContent = f.name;
+    li.querySelector('.meta').textContent = (f.size / 1048576).toFixed(0) + ' MB, waiting';
+    $('list').appendChild(li);
+  });
+  $('go').disabled = !files.length;
+  status(files.length ? files.length + ' file' + (files.length > 1 ? 's' : '') + ' ready.' : 'Choose one or more files to begin.');
+}
+
+$('file').addEventListener('change', e => pick(e.target.files));
+const fd = $('finder');
+['dragenter','dragover'].forEach(t => fd.addEventListener(t, e => { e.preventDefault(); fd.classList.add('over'); }));
+['dragleave','drop'].forEach(t => fd.addEventListener(t, e => { e.preventDefault(); fd.classList.remove('over'); }));
+fd.addEventListener('drop', e => pick(e.dataTransfer.files));
+
+async function load(){
+  if (ff) return;
+  if (!window.FFmpeg) throw new Error('Could not load the converter. Check your connection and reload.');
+  ff = FFmpeg.createFFmpeg({
+    log: false,
+    corePath: 'https://cdn.jsdelivr.net/npm/@ffmpeg/core-st@0.11.1/dist/ffmpeg-core.js'
+  });
+  status('Loading converter (about 25 MB, first time only)...');
+  await ff.load();
+}
+
+function filters(){
+  const f = [];
+  if ($('deint').value) f.push($('deint').value);
+  f.push('scale=trunc(iw*sar/2)*2:ih', 'setsar=1');            // square pixels so 4:3 and 16:9 look right
+  if ($('up').checked) f.push('scale=-2:720:flags=lanczos');
+  return f.join(',');
+}
+
+async function convertOne(file, i){
+  const li = $('f' + i), meta = li.querySelector('.meta'), bar = li.querySelector('progress'), acts = li.querySelector('.acts');
+  bar.hidden = false; bar.value = 0; meta.textContent = 'converting...';
+  ff.setProgress(({ ratio }) => { bar.value = Math.min(1, Math.max(0, ratio)); });
+  const out = file.name.replace(/\.[^.]+$/, '') + '.mp4';
+  try {
+    ff.FS('writeFile', 'in.mpg', await FFmpeg.fetchFile(file));
+    await ff.run('-i', 'in.mpg', '-vf', filters(),
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', $('crf').value, '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', 'out.mp4');
+    const data = ff.FS('readFile', 'out.mp4');
+    const blob = new Blob([data.buffer], { type: 'video/mp4' });
+    const url = URL.createObjectURL(blob);
+    bar.hidden = true;
+    meta.textContent = 'done, ' + (blob.size / 1048576).toFixed(1) + ' MB';
+    const a = document.createElement('a');
+    a.className = 'btn'; a.href = url; a.download = out; a.textContent = 'Download MP4';
+    acts.appendChild(a);
+    const share = new File([blob], out, { type: 'video/mp4' });
+    if (navigator.canShare && navigator.canShare({ files: [share] })) {
+      const b = document.createElement('button');
+      b.className = 'ghost'; b.textContent = 'Save to phone';
+      b.onclick = () => navigator.share({ files: [share] }).catch(() => {});
+      acts.appendChild(b);
+    }
+  } catch (err) {
+    bar.hidden = true;
+    meta.textContent = 'failed: this file could not be converted (it may be too large for browser memory).';
+    console.error(err);
+  } finally {
+    try { ff.FS('unlink', 'in.mpg'); } catch (e) {}
+    try { ff.FS('unlink', 'out.mp4'); } catch (e) {}
+  }
+}
+
+$('go').addEventListener('click', async () => {
+  if (running || !files.length) return;
+  running = true; $('go').disabled = true; document.body.classList.add('busy');
+  try {
+    await load();
+    for (let i = 0; i < files.length; i++) {
+      status('Converting ' + (i + 1) + ' of ' + files.length + '. Keep this tab open.');
+      await convertOne(files[i], i);
+    }
+    status('Finished.');
+  } catch (err) {
+    status(err.message || 'Something went wrong.', true);
+  } finally {
+    running = false; $('go').disabled = false; document.body.classList.remove('busy');
+  }
+});
+</script>
+</body>
+</html>
