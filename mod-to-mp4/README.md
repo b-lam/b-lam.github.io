@@ -29,7 +29,7 @@ files are about 32 MB each, under GitHub's 100 MB file limit.
 5. Open the page, for example `https://<user>.github.io/<repo>/` or
    `https://<user>.github.io/<repo>/mod-to-mp4/`. On the first visit, the page
    reloads itself once while `coi-serviceworker.js` installs.
-6. Check that the footer shows the expected build (`Build 2026-12-08.3`). If it
+6. Check that the footer shows the expected build (`Build 2026-12-09.2`). If it
    shows an older build, the browser has a cached copy. GitHub Pages caches
    files for up to 10 minutes. Reload, or wait and reload again.
 
@@ -50,11 +50,15 @@ page switches to the single-threaded engine for that visit and retries the clip.
 
 ```
 -i in.mpg -map 0:v:0 -map 0:a:0?
--vf yadif=0 | yadif=1 | (none), scale=trunc(iw*sar/2)*2:ih, setsar=1
-    (720p option: scale=trunc(720*dar/2)*2:720:flags=lanczos, setsar=1)
+-vf bwdif=0 | bwdif=1 | (none), scale=trunc(iw*sar/2)*2:ih:flags=lanczos, setsar=1
+    (720p option: scale=trunc(720*dar/2)*2:720:flags=lanczos:in_color_matrix=bt601:out_color_matrix=bt709, setsar=1)
 -c:v libx264 -preset veryfast -crf 20|23|27 -pix_fmt yuv420p
+-colorspace/-color_primaries/-color_trc smpte170m (720p: bt709) -color_range tv
 -c:a aac -b:a 128k -ac 2 -movflags +faststart out.mp4
 ```
+
+The 720p option is unavailable when deinterlacing is off, because scaling the
+height of an interlaced frame blends its two fields.
 
 The input `File` is mounted with WORKERFS under the name `in.mpg`, so FFmpeg
 reads it in place instead of copying it into memory. Only the output MP4 is

@@ -63,8 +63,8 @@
   <fieldset class="opts" id="opts">
     <label for="deint">Deinterlace</label>
     <select id="deint">
-      <option value="yadif0" selected>On, 30 fps (recommended)</option>
-      <option value="yadif1">On, 60 fps (smoother, slower)</option>
+      <option value="deint30" selected>On, 30 fps (recommended)</option>
+      <option value="deint60">On, 60 fps (smoother, slower)</option>
       <option value="none">Off</option>
     </select>
     <label for="crf">Quality</label>
@@ -73,7 +73,7 @@
       <option value="23" selected>Standard</option>
       <option value="27">Smaller file</option>
     </select>
-    <label class="full"><input type="checkbox" id="hd"> Upscale to 720p (slower, bigger file, no extra detail)</label>
+    <label class="full" id="hdRow"><input type="checkbox" id="hd"> Upscale to 720p (slower, bigger file, no extra detail)</label>
     <label class="full" id="mtRow" hidden><input type="checkbox" id="mt"> Use faster multi-threaded engine</label>
   </fieldset>
 
@@ -91,7 +91,7 @@
 <script type="module">
 import { FFmpeg } from './ffmpeg/index.js';
 
-const BUILD = '2026-12-08.3';
+const BUILD = '2026-12-09.2';
 const LOG_TAIL = 12;
 const base = new URL('.', location.href);
 const $ = (id) => document.getElementById(id);
@@ -289,16 +289,25 @@ function refreshButtons() {
 
 function buildArgs(inPath, out) {
   const vf = [];
-  if (ui.deint.value === 'yadif0') vf.push('yadif=0');
-  if (ui.deint.value === 'yadif1') vf.push('yadif=1');
+  if (ui.deint.value === 'deint30') vf.push('bwdif=0');
+  if (ui.deint.value === 'deint60') vf.push('bwdif=1');
   // Square pixels: 16:9 clips become 852x480 (or 1280x720), 4:3 clips 640x480 (or 960x720).
-  if (ui.hd.checked) vf.push('scale=trunc(720*dar/2)*2:720:flags=lanczos', 'setsar=1');
-  else vf.push('scale=trunc(iw*sar/2)*2:ih', 'setsar=1');
+  // Players assume BT.601 colour for SD and BT.709 for HD when a file is untagged, so 720p
+  // output is converted to BT.709 and every output is tagged with its colour space.
+  // 720p scales vertically, which would blend the two fields of an interlaced frame.
+  const hd = ui.hd.checked && ui.deint.value !== 'none';
+  const color = hd ? 'bt709' : 'smpte170m';
+  if (hd) {
+    vf.push('scale=trunc(720*dar/2)*2:720:flags=lanczos:in_color_matrix=bt601:out_color_matrix=bt709', 'setsar=1');
+  } else {
+    vf.push('scale=trunc(iw*sar/2)*2:ih:flags=lanczos', 'setsar=1');
+  }
   const args = ['-hide_banner', '-nostdin'];
   if (engineKind === 'mt') args.push('-threads', '2'); // decoder threads (pthread pool is fixed at 32)
   args.push('-i', inPath, '-map', '0:v:0', '-map', '0:a:0?', '-vf', vf.join(','));
   if (engineKind === 'mt') args.push('-filter_threads', '2');
-  args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', ui.crf.value, '-pix_fmt', 'yuv420p');
+  args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', ui.crf.value, '-pix_fmt', 'yuv420p',
+            '-colorspace', color, '-color_primaries', color, '-color_trc', color, '-color_range', 'tv');
   if (engineKind === 'mt') args.push('-threads:v', '4');
   args.push('-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', out);
   return args;
@@ -437,6 +446,14 @@ ui.drop.addEventListener('drop', (e) => {
   if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files);
 });
 ui.start.addEventListener('click', runQueue);
+function syncHd() {
+  const off = ui.deint.value === 'none';
+  if (off) ui.hd.checked = false;
+  ui.hd.disabled = off;
+  $('hdRow').title = off ? '720p needs deinterlacing turned on' : '';
+}
+ui.deint.addEventListener('change', syncHd);
+syncHd();
 ui.stop.addEventListener('click', () => {
   stopRequested = true;
   ui.engine.textContent = 'Stopping…';
